@@ -328,6 +328,36 @@ it("records declared chat participants, tools and MCP providers", async () => {
   ]);
 });
 
+it("records declared views, custom editors and settings", async () => {
+  const bytes = await vsixPackageFixture({
+    packageJson: JSON.stringify({
+      name: "hello",
+      publisher: "demo",
+      version: "1.2.3",
+      engines: { vscode: "^1.74.0" },
+      contributes: {
+        views: { explorer: [{ id: "demo.tree", name: "Tree" }] },
+        customEditors: [{ viewType: "demo.editor", displayName: "Editor" }],
+        configuration: [
+          { properties: { "demo.enabled": { type: "boolean" } } },
+          { properties: { "demo.mode": { type: ["string", "null"] } } },
+        ],
+      },
+    }),
+  });
+  const report = vsixPackageSchema.parse(
+    await parseVsixPackage(bytes, artifactOf(bytes), defaults),
+  );
+  expect(report.contributes.declarations).toEqual([
+    { kind: "view", id: "demo.tree", label: "Tree" },
+    { kind: "custom_editor", id: "demo.editor", label: "Editor" },
+  ]);
+  expect(report.contributes.settings).toEqual([
+    { key: "demo.enabled", types: ["boolean"] },
+    { key: "demo.mode", types: ["string", "null"] },
+  ]);
+});
+
 it("counts a single contributed command object as one command", async () => {
   const bytes = await vsixPackageFixture({
     packageJson: JSON.stringify({
@@ -2152,6 +2182,7 @@ it.each(["demo", null, []])(
     expect(report.contributes.menus).toBeNull();
     expect(report.contributes.keybindings).toBeNull();
     expect(report.contributes.declarations).toBeNull();
+    expect(report.contributes.settings).toBeNull();
   },
 );
 
@@ -2225,4 +2256,47 @@ it.each([
     { kind: "chat_participant", id: "demo.chat", label: null },
     { kind: "language_model_tool", id: null, label: null },
   ]);
+});
+
+it.each([
+  ["a string for views", "demo.tree"],
+  ["a string for a view container", { explorer: "demo.tree" }],
+  ["a non-object view", { explorer: ["demo.tree"] }],
+])("keeps %s as an unread view", async (_, views) => {
+  const bytes = await vsixPackageFixture({
+    packageJson: JSON.stringify({
+      name: "hello",
+      publisher: "demo",
+      version: "1.2.3",
+      contributes: { views },
+    }),
+  });
+  const report = vsixPackageSchema.parse(
+    await parseVsixPackage(bytes, artifactOf(bytes), defaults),
+  );
+  expect(report.contributes.declarations).toEqual([
+    { kind: "view", id: null, label: null },
+  ]);
+});
+
+it.each([
+  ["a non-object configuration", ["demo", { properties: { "demo.a": {} } }]],
+  [
+    "non-object properties",
+    [{ properties: "demo" }, { properties: { "demo.a": {} } }],
+  ],
+])("reports %s as unread settings", async (_, configuration) => {
+  const bytes = await vsixPackageFixture({
+    packageJson: JSON.stringify({
+      name: "hello",
+      publisher: "demo",
+      version: "1.2.3",
+      contributes: { configuration },
+    }),
+  });
+  const report = vsixPackageSchema.parse(
+    await parseVsixPackage(bytes, artifactOf(bytes), defaults),
+  );
+  expect(report.contributes.settings).toEqual([{ key: "demo.a", types: [] }]);
+  expect(report.limitations).toContain(VSIX_LIMITATIONS.unreadSettings);
 });
