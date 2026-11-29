@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { graphForJavaScript } from "../../../tests/fixtures/javascriptSemanticGraph.js";
-import { correlateVsixRegistrations } from "./vsixRegistrationCorrelation.js";
+import {
+  correlateVsixRegistrations,
+  vsixRegistrationCorrelationSchema,
+} from "./vsixRegistrationCorrelation.js";
+
+type ContributionKind =
+  | "chat_participant"
+  | "language_model_tool"
+  | "mcp_server_provider";
 
 const contributes = (
   commands: readonly string[],
@@ -15,6 +23,9 @@ const contributes = (
           linux?: string;
         }[]
       | null;
+    declarations?:
+      | { kind: ContributionKind; id: string | null; label: string | null }[]
+      | null;
   } = {},
 ) => ({
   commands: commands.map(
@@ -26,6 +37,7 @@ const contributes = (
   commands_omitted: 0,
   menus: [],
   keybindings: [],
+  declarations: [],
   ...extra,
 });
 
@@ -165,6 +177,30 @@ describe("VS Code command correlation", () => {
     });
   });
 
+  it("reads a saved result recorded without contributions", () => {
+    const { contributions: _, ...saved } = correlate(
+      VSCODE,
+      contributes(["demo.a"]),
+    );
+    const read = vsixRegistrationCorrelationSchema.parse({
+      ...saved,
+      source_evidence: {
+        vsix_package_evidence_id: "package",
+        javascript_application_evidence_id: "application",
+      },
+      limitations: [],
+    });
+    expect(read).not.toHaveProperty("contributions");
+  });
+
+  it.each([
+    'vscode[group].registerTool("demo_tool", t);',
+    'vscode[group].createChatParticipant("demo.chat", f);',
+  ])("keeps command absence beside another kind's call: %s", (call) => {
+    const result = correlate(`${VSCODE}${call}`, contributes(["demo.a"]));
+    expect(result.commands[0]?.status).toBe("not_found");
+  });
+
   it("keeps a built-at-run-time identifier unresolved", () => {
     const result = correlate(
       `${VSCODE}vscode.commands.registerCommand(prefix + ".a", f);`,
@@ -252,6 +288,77 @@ describe("VS Code command correlation", () => {
     expect(result.entry_points).toEqual([{ path: "app.js", analyzed: false }]);
     expect(result.commands[0]?.status).toBe("undetermined");
     expect(result.summary).toMatchObject({ not_found: 0, undetermined: 1 });
+  });
+
+  it("correlates chat participants, tools and MCP providers", () => {
+    const result = correlate(
+      `${VSCODE}vscode.chat.createChatParticipant("demo.chat", f);
+       vscode.lm.registerTool("demo_hidden", t);
+       vscode.lm.registerMcpServerDefinitionProvider(id, p);`,
+      contributes([], {
+        declarations: [
+          { kind: "chat_participant", id: "demo.chat", label: "demo" },
+          { kind: "language_model_tool", id: "demo_tool", label: null },
+        ],
+      }),
+    );
+    expect(
+      result.contributions.map(({ kind, id, status }) => [kind, id, status]),
+    ).toEqual([
+      ["chat_participant", "demo.chat", "registered"],
+      ["language_model_tool", "demo_hidden", "registered_undeclared"],
+      ["language_model_tool", "demo_tool", "not_found"],
+    ]);
+    expect(result.unresolved_registrations).toEqual([
+      expect.objectContaining({
+        function: "registerMcpServerDefinitionProvider",
+      }),
+    ]);
+    expect(result.commands).toEqual([]);
+  });
+
+  it("does not call a registration undeclared when declarations are unread", () => {
+    const result = correlate(
+      `${VSCODE}vscode.lm.registerTool("demo_tool", t);`,
+      contributes([], { declarations: null }),
+    );
+    expect(result.contributions[0]?.status).toBe("undetermined");
+  });
+
+  it.each([
+    ["a run-time tool name", "vscode.lm.registerTool(name, t);"],
+    [
+      "a possibly replaced function",
+      'vscode.lm.registerTool = noop; vscode.lm.registerTool("demo_tool", t);',
+    ],
+  ])("leaves a declared tool undetermined after %s", (_, source) => {
+    const result = correlate(
+      `${VSCODE}${source}`,
+      contributes([], {
+        declarations: [
+          { kind: "language_model_tool", id: "demo_tool", label: null },
+          { kind: "chat_participant", id: "demo.chat", label: null },
+        ],
+      }),
+    );
+    expect(result.contributions.map(({ id, status }) => [id, status])).toEqual([
+      ["demo.chat", "not_found"],
+      ["demo_tool", "undetermined"],
+    ]);
+  });
+
+  it("limits unread declarations to their own kind", () => {
+    const result = correlate(
+      `${VSCODE}vscode.lm.registerTool("demo_tool", t);
+       vscode.chat.createChatParticipant("demo.chat", f);`,
+      contributes([], {
+        declarations: [{ kind: "language_model_tool", id: null, label: null }],
+      }),
+    );
+    expect(result.contributions.map(({ id, status }) => [id, status])).toEqual([
+      ["demo.chat", "registered_undeclared"],
+      ["demo_tool", "undetermined"],
+    ]);
   });
 
   const withGraph = (
