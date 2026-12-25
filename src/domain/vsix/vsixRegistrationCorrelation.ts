@@ -3,7 +3,11 @@ import { z } from "zod";
 import { evidenceInputSchema } from "../evidenceReference.js";
 import type { JavaScriptSemanticGraph } from "../javascript/javascriptSemanticGraph.js";
 import { compareUnicodeCodePoints } from "../unicodeCodePointOrder.js";
-import { vsixKeybindingSchema, type VsixPackage } from "./vsixPackage.js";
+import {
+  VSIX_CONTRIBUTION_KINDS,
+  vsixKeybindingSchema,
+  type VsixPackage,
+} from "./vsixPackage.js";
 
 export const correlateVsixRegistrationsInputSchema = z.strictObject({
   vsix_package: evidenceInputSchema.describe(
@@ -14,7 +18,26 @@ export const correlateVsixRegistrationsInputSchema = z.strictObject({
   ),
 });
 
-const REGISTRATIONS = ["registerCommand", "registerTextEditorCommand"] as const;
+const REGISTRATION_KINDS = {
+  "commands.registerCommand": "command",
+  "commands.registerTextEditorCommand": "command",
+  "chat.createChatParticipant": "chat_participant",
+  "lm.registerTool": "language_model_tool",
+  "lm.registerMcpServerDefinitionProvider": "mcp_server_provider",
+} as const;
+const REGISTRATIONS = [
+  "registerCommand",
+  "registerTextEditorCommand",
+  "createChatParticipant",
+  "registerTool",
+  "registerMcpServerDefinitionProvider",
+] as const;
+const STATUSES = [
+  "registered",
+  "not_found",
+  "undetermined",
+  "registered_undeclared",
+] as const;
 
 const registrationSchema = z.strictObject({
   function: z.enum(REGISTRATIONS),
@@ -32,20 +55,24 @@ const shortcutSchema = vsixKeybindingSchema.omit({ command: true });
 
 const commandSchema = z.strictObject({
   command: z.string(),
-  status: z.enum([
-    "registered",
-    "not_found",
-    "undetermined",
-    "registered_undeclared",
-  ]),
+  status: z.enum(STATUSES),
   title: z.string().nullable(),
   registrations: z.array(registrationSchema),
   keybindings: z.array(shortcutSchema).nullable(),
 });
 
+const contributionSchema = z.strictObject({
+  kind: z.enum(VSIX_CONTRIBUTION_KINDS),
+  id: z.string(),
+  status: z.enum(STATUSES),
+  label: z.string().nullable(),
+  registrations: z.array(registrationSchema),
+});
+
 const count = z.int().nonnegative();
 const correlationShape = {
   commands: z.array(commandSchema),
+  contributions: z.array(contributionSchema).exactOptional(),
   menus: z
     .array(z.strictObject({ menu: z.string(), commands: z.array(z.string()) }))
     .nullable(),
@@ -76,7 +103,7 @@ export const vsixRegistrationCorrelationSchema = z.strictObject({
 interface CorrelationInput {
   readonly contributes: Pick<
     VsixPackage["contributes"],
-    "commands" | "commands_omitted" | "menus" | "keybindings"
+    "commands" | "commands_omitted" | "menus" | "keybindings" | "declarations"
   >;
   readonly entryPoints: readonly string[];
   readonly manifestRead: boolean;
@@ -85,7 +112,7 @@ interface CorrelationInput {
 
 const calleeSchema = z.object({
   specifier: z.literal("vscode"),
-  path: z.tuple([z.literal("commands"), z.enum(REGISTRATIONS)]),
+  path: z.tuple([z.string(), z.enum(REGISTRATIONS)]),
   loader_authority: z.literal("candidate").optional(),
   wrapper: z.literal("unverified").optional(),
   replacement: z.literal("possible").optional(),
@@ -93,7 +120,7 @@ const calleeSchema = z.object({
 });
 const mayRegisterSchema = z.tuple([
   z.literal("commands").nullable(),
-  z.enum(REGISTRATIONS).nullable(),
+  z.enum(["registerCommand", "registerTextEditorCommand"]).nullable(),
 ]);
 const withoutInvoker = (path: readonly (string | null)[]) =>
   ["call", "apply", "bind"].includes(path.at(-1) ?? "")
@@ -116,10 +143,21 @@ const uncertainCalleeSchema = z
 const argumentsSchema = z.array(
   z.object({ index: z.number(), value: z.unknown() }),
 );
+const isRegistrationPath = (
+  path: string,
+): path is keyof typeof REGISTRATION_KINDS =>
+  Object.hasOwn(REGISTRATION_KINDS, path);
+type Kind = (typeof REGISTRATION_KINDS)[keyof typeof REGISTRATION_KINDS];
 
 const registrationsOf = (graph: JavaScriptSemanticGraph) => {
-  const byCommand = new Map<string, Registration[]>();
+  const byKind: Record<Kind, Map<string, Registration[]>> = {
+    command: new Map(),
+    chat_participant: new Map(),
+    language_model_tool: new Map(),
+    mcp_server_provider: new Map(),
+  };
   const unresolved: Registration[] = [];
+  const unresolvedKinds = new Set<Kind>();
   let uncertain = false;
   for (const node of graph.nodes) {
     if (node.kind !== "call-site" || node.label === "construct") continue;
@@ -128,6 +166,8 @@ const registrationsOf = (graph: JavaScriptSemanticGraph) => {
       uncertainCalleeSchema.safeParse(node.properties.module_callee).success;
     const callee = calleeSchema.safeParse(node.properties.module_callee);
     if (!callee.success) continue;
+    const path = callee.data.path.join(".");
+    if (!isRegistrationPath(path)) continue;
     const start = node.identity.source_range?.start;
     const registration: Registration = {
       function: callee.data.path[1],
@@ -143,13 +183,55 @@ const registrationsOf = (graph: JavaScriptSemanticGraph) => {
     const id = literals.data?.find(({ index }) => index === 0)?.value;
     if (typeof id !== "string") {
       unresolved.push(registration);
+      unresolvedKinds.add(REGISTRATION_KINDS[path]);
       continue;
     }
-    const found = byCommand.get(id);
-    if (found === undefined) byCommand.set(id, [registration]);
+    const byId = byKind[REGISTRATION_KINDS[path]];
+    const found = byId.get(id);
+    if (found === undefined) byId.set(id, [registration]);
     else found.push(registration);
   }
-  return { byCommand, unresolved, uncertain };
+  return { byKind, unresolved, unresolvedKinds, uncertain };
+};
+
+const joinDeclarations = (
+  declared: ReadonlyMap<string, string | null> | null,
+  found: ReadonlyMap<string, Registration[]>,
+  {
+    complete,
+    allDeclared,
+  }: { readonly complete: boolean; readonly allDeclared: boolean },
+) =>
+  [...new Set([...(declared?.keys() ?? []), ...found.keys()])]
+    .sort(compareUnicodeCodePoints)
+    .map((id) => {
+      const registrations = found.get(id) ?? [];
+      const firm = registrations.some(
+        ({ replacement, identity }) =>
+          replacement === null && identity === null,
+      );
+      const status: (typeof STATUSES)[number] =
+        declared === null
+          ? "undetermined"
+          : !declared.has(id)
+            ? allDeclared && firm
+              ? "registered_undeclared"
+              : "undetermined"
+            : firm
+              ? "registered"
+              : complete && registrations.length === 0
+                ? "not_found"
+                : "undetermined";
+      return { id, status, text: declared?.get(id) ?? null, registrations };
+    });
+
+const firstById = (
+  rows: readonly (readonly [string | null, string | null])[],
+) => {
+  const declared = new Map<string, string | null>();
+  for (const [id, text] of rows)
+    if (id !== null && !declared.has(id)) declared.set(id, text);
+  return declared;
 };
 
 const groupBy = <Row extends { readonly command: string | null }, Item>(
@@ -222,11 +304,11 @@ export const correlateVsixRegistrations = ({
   manifestRead,
   semanticGraph,
 }: CorrelationInput) => {
-  const { byCommand, unresolved, uncertain } = registrationsOf(semanticGraph);
-  const declared = new Map<string, string | null>();
-  for (const { command, title } of contributes.commands)
-    if (command !== null && !declared.has(command))
-      declared.set(command, title);
+  const { byKind, unresolved, unresolvedKinds, uncertain } =
+    registrationsOf(semanticGraph);
+  const declared = firstById(
+    contributes.commands.map(({ command, title }) => [command, title]),
+  );
   const keys = groupBy(contributes.keybindings, ({ command: _, ...shortcut }) =>
     Object.values(shortcut).every((key) => key === null) ? null : shortcut,
   );
@@ -235,34 +317,42 @@ export const correlateVsixRegistrations = ({
     manifestRead &&
     contributes.commands_omitted === 0 &&
     contributes.commands.every(({ command }) => command !== null);
-  const commands = [...new Set([...declared.keys(), ...byCommand.keys()])]
-    .sort(compareUnicodeCodePoints)
-    .map((command) => {
-      const registrations = byCommand.get(command) ?? [];
-      const firm = registrations.some(
-        ({ replacement, identity }) =>
-          replacement === null && identity === null,
-      );
-      const status = !declared.has(command)
-        ? allDeclared && firm
-          ? ("registered_undeclared" as const)
-          : ("undetermined" as const)
-        : firm
-          ? ("registered" as const)
-          : complete &&
-              registrations.length === 0 &&
-              unresolved.length === 0 &&
-              !uncertain
-            ? ("not_found" as const)
-            : ("undetermined" as const);
-      return {
-        command,
-        status,
-        title: declared.get(command) ?? null,
-        registrations,
-        keybindings: keys === null ? null : (keys.get(command) ?? []),
-      };
-    });
+  const commands = joinDeclarations(declared, byKind.command, {
+    complete: complete && !unresolvedKinds.has("command") && !uncertain,
+    allDeclared,
+  }).map(({ id, status, text, registrations }) => ({
+    command: id,
+    status,
+    title: text,
+    registrations,
+    keybindings: keys === null ? null : (keys.get(id) ?? []),
+  }));
+  const declaredContributions = VSIX_CONTRIBUTION_KINDS.flatMap((kind) =>
+    joinDeclarations(
+      contributes.declarations === null
+        ? null
+        : firstById(
+            contributes.declarations
+              .filter((row) => row.kind === kind)
+              .map(({ id, label }) => [id, label]),
+          ),
+      byKind[kind],
+      {
+        complete: complete && !unresolvedKinds.has(kind),
+        allDeclared:
+          manifestRead &&
+          contributes.declarations?.every(
+            (row) => row.kind !== kind || row.id !== null,
+          ) === true,
+      },
+    ).map(({ id, status, text, registrations }) => ({
+      kind,
+      id,
+      status,
+      label: text,
+      registrations,
+    })),
+  );
   const tally = {
     registered: 0,
     not_found: 0,
@@ -279,6 +369,7 @@ export const correlateVsixRegistrations = ({
   return {
     commands,
     menus,
+    contributions: declaredContributions,
     unresolved_registrations: unresolved,
     entry_points: entries,
     summary: {

@@ -50,7 +50,8 @@ exists.
 `activation_events` lists each package.json event with `eager` true for `*`
 and `onStartupFinished`. `contributes` lists contribute key names and counts,
 every declared command, the commands each menu invokes (`menus`), and the command each
-keybinding (`keybindings`) invokes. `extension_dependencies` and `extension_pack` keep both
+keybinding (`keybindings`) invokes, plus declared chat participants, language
+model tools and MCP server providers (`declarations`). `extension_dependencies` and `extension_pack` keep both
 manifests' declared ids and a `disagreement` flag. A side is `null` when its
 manifest was missing or could not be read, and `disagreement` is only true
 when both sides were read. `extension_kind`,
@@ -119,14 +120,30 @@ REA does not verify that the two records describe the same files:
 `entry_points` says whether each declared entry path was analyzed. `not_found`
 does not prove that a command has no handler.
 
+`contributions` reports the same statuses for chat participants, language
+model tools and MCP server providers:
+
+| Declared in `contributes`           | Registered with                                 |
+| ----------------------------------- | ----------------------------------------------- |
+| `chatParticipants[].id`             | `vscode.chat.createChatParticipant`             |
+| `languageModelTools[].name`         | `vscode.lm.registerTool`                        |
+| `mcpServerDefinitionProviders[].id` | `vscode.lm.registerMcpServerDefinitionProvider` |
+
+When a row or its identifier cannot be read, it is kept with a null identifier
+and no ID of that kind is called undeclared. The servers an MCP provider returns
+at run time, their commands and prompt handling are not analyzed. `summary`
+counts commands only, apart from `unresolved_registrations`, which covers every
+kind.
+
 `undetermined` replaces `not_found` when a declared entry point was not
 analyzed, analysis was truncated, or any registration identifier is unresolved,
-because it could be that command. So does a `vscode` call whose computed key may
-name a registration function, or a call on a binding that may hold one of
-several members. So does reaching a registration function through `call`,
-`apply` or `bind`. It also applies when a call named `commands.registerCommand`
-or `commands.registerTextEditorCommand` cannot be traced to any module, even if
-it belongs to unrelated code. It also replaces `registered_undeclared` when the
+because it could be that ID. Only unresolved registrations of the same kind
+count. For commands, so does a `vscode` call whose computed key may name a
+registration function, or a call on a binding that may hold one of several
+members. So does reaching a registration function through `call`, `apply` or
+`bind`. It also applies when a call named `commands.registerCommand` or
+`commands.registerTextEditorCommand` cannot be traced to any module, even if it
+belongs to unrelated code. It also replaces `registered_undeclared` when the
 manifest was not read or an older record omitted commands. Absence is not
 claimed when any source was skipped or unparsed, or for application Evidence
 recorded before callee facts existed; rerun the analysis for those.

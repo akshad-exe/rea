@@ -293,6 +293,18 @@ export const vsixKeybindingSchema = z.strictObject({
   win: nullableText.exactOptional(),
 });
 
+export const VSIX_CONTRIBUTION_KINDS = [
+  "chat_participant",
+  "language_model_tool",
+  "mcp_server_provider",
+] as const;
+
+const contributionSchema = z.strictObject({
+  kind: z.enum(VSIX_CONTRIBUTION_KINDS),
+  id: nullableText,
+  label: nullableText,
+});
+
 // A side is null when its manifest was not read, so no disagreement is
 // claimed against a declaration that was never seen.
 const declaredIdsSchema = z.strictObject({
@@ -382,6 +394,7 @@ export const vsixPackageSchema = z.strictObject({
     commands_omitted: uint,
     menus: z.array(menuSchema).nullable().default(null),
     keybindings: z.array(vsixKeybindingSchema).nullable().default(null),
+    declarations: z.array(contributionSchema).nullable().default(null),
   }),
   extension_dependencies: declaredIdsSchema,
   extension_pack: declaredIdsSchema,
