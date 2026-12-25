@@ -80,6 +80,8 @@ export const VSIX_LIMITATIONS = {
     `Entry point ${JSON.stringify(path)} matches member ${JSON.stringify(member)} only when case is ignored; it is reported absent, as a case-sensitive file system would not load it.`,
   entryPointBackslash: (path: string): string =>
     `Entry point ${JSON.stringify(path)} contains a backslash and is reported absent, as Node on POSIX treats "\\" as a literal filename character.`,
+  unreadSettings:
+    "Some of extension/package.json contributes.configuration could not be read; contributes.settings lists only the readable settings.",
   emptyContributesKey:
     "extension/package.json contributes has an empty key; it is not listed in contributes.keys.",
   duplicatePath: (path: string): string =>
@@ -660,13 +662,24 @@ const CONTRIBUTION_POINTS = [
   ["chat_participant", "chatParticipants", "id", "name"],
   ["language_model_tool", "languageModelTools", "name", "displayName"],
   ["mcp_server_provider", "mcpServerDefinitionProviders", "id", "label"],
+  ["view", "views", "id", "name"],
+  ["custom_editor", "customEditors", "viewType", "displayName"],
 ] as const;
+
+const pointRows = (point: string, value: unknown): readonly unknown[] =>
+  point === "views"
+    ? rowList(value).flatMap((containers) =>
+        isRow(containers)
+          ? Object.values(containers).flatMap(rowList)
+          : [containers],
+      )
+    : rowList(value);
 
 const declaredContributions = (
   contributes: Record<string, unknown> | undefined,
 ) =>
   CONTRIBUTION_POINTS.flatMap(([kind, point, idKey, labelKey]) =>
-    rowList(contributes?.[point]).map((value) => {
+    pointRows(point, contributes?.[point]).map((value) => {
       const row = isRow(value) ? value : {};
       return {
         kind,
@@ -674,6 +687,26 @@ const declaredContributions = (
         label: exactText(row[labelKey]),
       };
     }),
+  );
+
+const unreadableSettings = (configuration: unknown): boolean =>
+  rowList(configuration).some(
+    (row) =>
+      !isRow(row) || (row.properties !== undefined && !isRow(row.properties)),
+  );
+
+const declaredSettings = (configuration: unknown) =>
+  rowsOf(configuration).flatMap(({ properties }) =>
+    rowsOf(properties).flatMap((record) =>
+      Object.entries(record).flatMap(([key, schema]) => {
+        const types = rowsOf(schema).flatMap(({ type }) =>
+          (Array.isArray(type) ? (type as readonly unknown[]) : [type]).filter(
+            (name): name is string => typeof name === "string" && name !== "",
+          ),
+        );
+        return key === "" ? [] : [{ key, types }];
+      }),
+    ),
   );
 
 const parsePackageJsonDocument = (
@@ -695,6 +728,7 @@ const parsePackageJsonDocument = (
       menus: null,
       keybindings: null,
       declarations: null,
+      settings: null,
     },
     extensionDependencies: null,
     extensionPack: null,
@@ -738,6 +772,8 @@ const parsePackageJsonDocument = (
   // A contribution point is named by its key; an empty key names none.
   if (entries.some(([name]) => name.length === 0))
     limitations.push(VSIX_LIMITATIONS.emptyContributesKey);
+  if (unreadableSettings(contributesRaw?.configuration))
+    limitations.push(VSIX_LIMITATIONS.unreadSettings);
   // VS Code accepts `contributes.commands` as one command object or an array.
   const commandsRaw = contributesRaw?.commands;
   const commandRows: readonly unknown[] = Array.isArray(commandsRaw)
@@ -815,6 +851,9 @@ const parsePackageJsonDocument = (
       declarations: unreadContributes
         ? null
         : declaredContributions(contributesRaw),
+      settings: unreadContributes
+        ? null
+        : declaredSettings(contributesRaw?.configuration),
     },
     extensionDependencies: parseExtensionList(record.extensionDependencies),
     extensionPack: parseExtensionList(record.extensionPack),
@@ -1443,6 +1482,7 @@ export const parseVsixPackage = async (
         menus: null,
         keybindings: null,
         declarations: null,
+        settings: null,
       },
       extension_dependencies: extensionDependencies,
       extension_pack: extensionPack,
