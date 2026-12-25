@@ -14,6 +14,7 @@ export interface JavaScriptModuleOrigin {
   /** An unbound require whose CommonJS wrapper is not established. */
   readonly loaderAuthority?: "candidate";
   readonly resolutionMode?: JavaScriptModuleResolutionMode;
+  readonly importSyntax?: true;
   readonly specifier: string;
   readonly importedPath: readonly string[];
 }
@@ -130,6 +131,12 @@ export interface JavaScriptSemanticCallSite {
   readonly callerCallableId: string | null;
   readonly location: JavaScriptSourceRange;
   readonly calleeLocation: JavaScriptSourceRange;
+  readonly calleeAccess?: {
+    readonly bindingId: string | null;
+    readonly requireOrigin?: JavaScriptModuleOrigin;
+    readonly path: readonly (string | null)[];
+    readonly wrappedSpecifier?: string;
+  };
   /** The call's value appears in an enclosing expression or return. */
   readonly resultUsed: boolean;
   readonly resolution: "exact" | "ambiguous" | "unresolved";
@@ -408,6 +415,9 @@ export interface JavaScriptSemanticObjectOperation {
   readonly location: JavaScriptSourceRange;
   readonly ownerCallableId: string | null;
   readonly objectBindingId: string | null;
+  readonly requireOrigin?: JavaScriptModuleOrigin;
+  readonly knownPathPrefix?: readonly string[];
+  readonly wrappedSpecifier?: string;
   readonly targetBindingId: string | null;
   readonly propertyPath: readonly string[] | null;
   readonly resolution: "complete" | "partial";

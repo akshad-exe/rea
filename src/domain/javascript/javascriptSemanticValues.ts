@@ -51,6 +51,7 @@ import {
   semanticOriginsProvenance,
   semanticUnresolvedProvenance,
   uniqueSemanticOrigins,
+  UNKNOWN_REQUIRE_LOADER_REASON,
 } from "./javascriptSemanticProvenance.js";
 import {
   semanticPrimitiveCandidates as primitiveCandidates,
@@ -1380,7 +1381,8 @@ const provenanceForExpression = (
       candidates.flatMap((candidate) => candidate.origins),
     );
     const allModuleOrigins = candidates.every(
-      ({ status }) => status === "module",
+      ({ status, reason }) =>
+        status === "module" || reason === UNKNOWN_REQUIRE_LOADER_REASON,
     );
     if (allModuleOrigins && origins.length === 1)
       return semanticOriginsProvenance(origins);

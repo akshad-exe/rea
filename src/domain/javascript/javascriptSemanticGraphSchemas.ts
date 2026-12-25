@@ -375,6 +375,7 @@ export const javaScriptSemanticGraphInputSchema = z.strictObject({
   unknowns: z.array(javaScriptSemanticUnknownSchema),
   coverage: graphCoverageSchema,
   limitations: z.array(nonEmptyTextSchema),
+  callee_fact_modules: z.array(nonEmptyTextSchema).exactOptional(),
 });
 
 /** Stored JavaScript Semantic Relation Graph. */

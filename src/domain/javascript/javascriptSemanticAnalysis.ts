@@ -2546,6 +2546,11 @@ const addBinding = (input: AddBindingInput): void => {
         ? {
             ...directOrigin,
             resolutionMode: state.staticImportResolutionMode,
+            ...(kind === "import" &&
+            directOrigin.importedPath[0] === "default" &&
+            state.staticImportResolutionMode === "require"
+              ? { importSyntax: true as const }
+              : {}),
           }
         : directOrigin,
     );
